@@ -1713,8 +1713,8 @@ Window splitting preferences: prefer side-by-side splits on large screens, avoid
 	#+begin_src elisp
           (setq org-log-done 'note)
           (setq org-todo-keywords
-                '((sequence "TODO(t)" "PROG(p)" "|" "DONE(d)")
-                  (sequence "HOLD(h)" "DEFERRED(f)" "DELEGATED" "|" "CANCELLED(c)")))
+                '((sequence "TODO(t)" "PROG(p!)" "|" "DONE(d!)")
+                  (sequence "HOLD(h!)" "DEFERRED(f!)" "DELEGATED(l!)" "|" "CANCELLED(c@)")))
 
           (setq org-todo-keyword-faces
                 '(("PROG" . (:foreground "deepskyblue" :weight bold))
@@ -3060,6 +3060,152 @@ Window splitting preferences: prefer side-by-side splits on large screens, avoid
       ;;   (add-hook 'org-mode-hook #'org-ai-mode)
       ;;   (org-ai-global-mode))
     #+end_src
+**** Agent Shell
+     Type =<as= followed by =TAB= to insert an agent-shell source block.
+     Use =C-c a= for agent sessions, selected text, and conversation history.
+     =ob-agent-shell= runs =agent-shell= Babel blocks with =C-c C-c= and
+     inserts the response as an Org result.  Start an agent session first;
+     a =:session= header keeps related blocks in the same conversation.
+
+     Use =C-c a t= on an unfinished TODO heading or its Org Agenda entry
+     to compose a prompt containing the whole subtree and its source
+     location, including unsaved text and child headings.  Use =C-u C-c a t=
+     to choose the destination session.  Task state stays unchanged.
+
+     #+begin_src elisp
+       (defun fconfig/agent-shell-send-org-task (&optional pick-shell)
+         "Send the current unfinished Org task's subtree to an agent prompt.
+       In Org Agenda, use the source task for the entry at point.  In an Org
+       buffer, use the current heading, including its body and child headings.
+       Include unsaved text and the source location without changing the task.
+       With prefix argument PICK-SHELL, choose the destination agent session.
+       Use `agent-shell-send-region' to compose or queue the prompt normally."
+         (interactive "P")
+         (require 'org)
+         (let* ((position
+                 (cond
+                  ((derived-mode-p 'org-agenda-mode)
+                   (let ((marker (or (org-get-at-bol 'org-hd-marker)
+                                     (org-get-at-bol 'org-marker))))
+                     (unless marker
+                       (user-error "No Org task on this agenda line"))
+                     (unless (and (markerp marker)
+                                  (buffer-live-p (marker-buffer marker)))
+                       (user-error "Task source is no longer available; refresh the agenda"))
+                     marker))
+                  ((derived-mode-p 'org-mode) (point))
+                  (t (user-error "Use this command in Org mode or Org Agenda"))))
+                (context
+                 (org-with-point-at position
+                   (unless (derived-mode-p 'org-mode)
+                     (user-error "Task source is not an Org buffer"))
+                   (org-back-to-heading t)
+                   (unless (org-entry-is-todo-p)
+                     (user-error "This heading is not an unfinished TODO task"))
+                   (let ((start (point))
+                         (line (line-number-at-pos))
+                         (source (or (buffer-file-name) (buffer-name))))
+                     (org-end-of-subtree t t)
+                     (cons default-directory
+                           (format "Org task from %s:%d:\n\n%s"
+                                   source line
+                                   (buffer-substring-no-properties start (point))))))))
+           ;; A non-file buffer makes send-region include the complete text instead
+           ;; of reducing a file-backed region to a link and a short preview.
+           (with-temp-buffer
+             (setq default-directory (car context))
+             (insert (cdr context))
+             (goto-char (point-min))
+             (push-mark (point-max) nil t)
+             (let ((transient-mark-mode t))
+               (agent-shell-send-region pick-shell)))))
+
+       (use-package agent-shell
+         :ensure t
+         :demand t
+         :bind (("C-c a a" . agent-shell)
+                ("C-c a n" . agent-shell-new-shell)
+                ("C-c a r" . agent-shell-send-region)
+                ("C-c a t" . fconfig/agent-shell-send-org-task)
+                ("C-c a f" . agent-shell-send-file)
+                ("C-c a p" . agent-shell-prompt-compose))
+         :config
+         (setq agent-shell-busy-submit-default-function #'agent-shell-busy-submit-steer)
+         (setq agent-shell-busy-submit-override-function #'agent-shell-busy-submit-queue))
+
+       (use-package ob-agent-shell
+         :ensure t
+         :after (agent-shell org)
+         :demand t
+         :custom
+         (ob-agent-shell-timeout 120)
+         :config
+         (add-to-list 'org-babel-load-languages '(agent-shell . t))
+         ;; Prompts are text, not agent-shell interactive buffers.
+         (add-to-list 'org-src-lang-modes '("agent-shell" . text))
+         (add-to-list 'org-structure-template-alist
+                      '("as" . "src agent-shell"))
+         ;; Refresh cached completions in buffers opened before this template.
+         (with-eval-after-load 'org-tempo
+           (org-tempo-add-templates)
+           (tempo-invalidate-collection t)))
+
+       (use-package agent-shell-attention
+         :ensure t
+         :after agent-shell
+         :demand t
+         :bind (("C-c a w" . agent-shell-attention-jump)
+                ("C-c a d" . agent-shell-attention-dashboard))
+         :config
+         (agent-shell-attention-mode 1))
+
+       (use-package agent-shell-consult
+         :ensure t
+         :after (agent-shell consult)
+         :demand t
+         :bind ("C-c a b" . agent-shell-consult)
+         :custom
+         (agent-shell-consult-session-agents
+          '(agent-shell-openai-make-codex-config)))
+
+       (use-package agent-recall
+         :ensure t
+         :after (agent-shell consult)
+         :demand t
+         :bind (("C-c a s" . agent-recall-search)
+                ("C-c a h" . agent-recall-browse))
+         :hook (agent-shell-mode . agent-recall-track-sessions)
+         :custom
+         (agent-recall-search-paths '("~/notes" "~/dev/repos"))
+         (agent-recall-search-function 'consult-ripgrep)
+         (agent-recall-browse-sort 'modified-desc)
+         :config
+         (global-agent-recall-transcript-mode 1))
+
+       (use-package agent-shell-math-renderer
+         :ensure t
+         :after agent-shell
+         :hook (agent-shell-mode . agent-shell-math-renderer-mode))
+     #+end_src
+
+     | Key       | Action                       |
+     |-----------+------------------------------|
+     | C-c a a   | Open an agent session        |
+     | C-c a n   | Start a new session          |
+     | C-c a r   | Send the selected region     |
+     | C-c a t   | Send the current TODO subtree |
+     | C-c a f   | Send a file                  |
+     | C-c a p   | Compose a prompt             |
+     | C-c a b   | Switch or resume sessions    |
+     | C-c a w   | Jump to a session needing you |
+     | C-c a d   | Show the attention dashboard |
+     | C-c a s   | Search conversation history  |
+     | C-c a h   | Browse conversation history  |
+
+     Run =M-x agent-recall-reindex= to discover existing transcripts after
+     adding another project directory to =agent-recall-search-paths=.
+
+
 *** General Keybindings
     Enable use of arrows in read-mode
 
@@ -3114,9 +3260,9 @@ Window splitting preferences: prefer side-by-side splits on large screens, avoid
       (general-def "C-c t s" 'treemacs-select-window)
 
       (fconfig-C-c-bind
-	"x s" 'vterm
+	"x s" 'ghostel
 	"x r" 'projectile-run-async-shell-command-in-root
-	"s" 'projectile-run-vterm)
+	"s" 'projectile-run-ghostel)
 
       (general-create-definer fconfig-bookmark-bind
 	:prefix "C-c r"
@@ -3613,6 +3759,15 @@ Window splitting preferences: prefer side-by-side splits on large screens, avoid
         :bind (:map shell-mode-map ("<tab>" . completion-at-point))
         :custom (comint-prompt-read-only t))
 
+      (use-package ghostel :ensure t
+        :custom
+        (ghostel-keymap-exceptions
+         '("M-o" "C-u" "M-:" "C-h" "M-x" "C-<f11>" "C-<f3>"))
+        :config
+        (define-key ghostel-semi-char-mode-map (kbd "C-c") nil)
+        (define-key ghostel-semi-char-mode-map (kbd "C-x") nil)
+        )
+
       (use-package which-key
         :defer 3
         :config
@@ -3872,10 +4027,13 @@ Window splitting preferences: prefer side-by-side splits on large screens, avoid
             (and is-a-task has-subtask))))
 
       (defun clock-in-to-next (kw)
-        "Switch a task from NEXT to PROG when clocking in."
+        "Advance a leaf task from TODO to PROG when clocking in.
+Clocking in is the signal that work has actually started, so the
+state auto-advances. Projects (headings with TODO children) are not
+advanced — only leaf tasks."
         (when (not (and (boundp 'org-capture-mode) org-capture-mode))
           (cond
-           ((and (string= (org-get-todo-state) "NEXT")
+           ((and (string= (org-get-todo-state) "TODO")
                  (not (is-project-p)))
             "PROG"))))
 
