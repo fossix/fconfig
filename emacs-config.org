@@ -7,6 +7,8 @@
     Optimize startup performance by adjusting garbage collection and file handlers.
 
     #+begin_src elisp
+      ;;; emacs-config.el --- Personal setup -*- lexical-binding: nil; -*-
+
       ;; Increase GC threshold during startup for faster loading
       (setq gc-cons-threshold most-positive-fixnum
             gc-cons-percentage 0.6)
@@ -289,6 +291,29 @@
       Using Doom themes for consistent, beautiful color schemes.
 
       #+begin_src elisp
+	(defun fconfig/doom-gnus-frame-compat (theme)
+	  "Avoid cyclic Gnus face inheritance in older Doom themes on Emacs 31."
+	  (when (and (version<= "31" emacs-version)
+		     (string-prefix-p "doom-" (symbol-name theme)))
+	    (let ((spec (copy-tree
+			 (cadr (assq theme
+				     (get 'gnus-group-news-low-empty 'theme-face)))))
+		  changed)
+	      ;; Emacs 31's nonempty face inherits from the empty face.
+	      ;; Older Doom versions reverse that link, breaking new frames.
+	      (dolist (clause spec)
+		(when (eq (plist-get (cadr clause) :inherit) 'gnus-group-news-low)
+		  (setcar (cdr clause)
+			  (plist-put (cadr clause) :inherit 'gnus-group-mail-1))
+		  (setq changed t)))
+	      (when changed
+		(custom-theme-set-faces theme
+					`(gnus-group-news-low-empty ,spec))))))
+
+	;; Apply this after every theme load, including interactive reloads.
+	(add-hook 'enable-theme-functions #'fconfig/doom-gnus-frame-compat)
+	(mapc #'fconfig/doom-gnus-frame-compat custom-enabled-themes)
+
         (use-package doom-themes
           :ensure t
           :config
@@ -492,7 +517,7 @@
 	:init (vertico-posframe-mode)
 	:config
 	(setq vertico-posframe-parameters
-	      '((alpha . 0)
+	      '((alpha . 100)
 		(left-fringe . 9)
 		(right-fringe . 9))
 	      vertico-posframe-font "Cascadia Code-14"))
@@ -983,7 +1008,7 @@ Window splitting preferences: prefer side-by-side splits on large screens, avoid
       Show colors in the results block
       #+begin_src elisp
         (defun ek/babel-ansi ()
-          (when-let ((beg (org-babel-where-is-src-block-result nil nil)))
+	  (when-let* ((beg (org-babel-where-is-src-block-result nil nil)))
             (save-excursion
               (goto-char beg)
               (when (looking-at org-babel-result-regexp)

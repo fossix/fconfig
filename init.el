@@ -1,3 +1,5 @@
+;;; init.el --- Load personal configuration -*- lexical-binding: nil; -*-
+
 (setq config-dir (file-name-directory
                   (file-truename (or load-file-name (buffer-file-name)))))
 
